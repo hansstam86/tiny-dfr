@@ -264,7 +264,12 @@ impl Button {
             Button::new_time(cfg.action, &time, cfg.locale.as_deref())
         } else if let Some(battery_mode) = cfg.battery {
             if let Some(battery) = find_battery_device() {
+                let action = cfg.action.clone();
                 Button::new_battery(cfg.action, battery, battery_mode, cfg.theme)
+                    .unwrap_or_else(|err| {
+                        eprintln!("Failed to load battery icons: {err:#}");
+                        Button::new_text("Battery N/A".to_string(), action)
+                    })
             } else {
                 Button::new_text("Battery N/A".to_string(), cfg.action)
             }
@@ -299,8 +304,15 @@ impl Button {
         icon_width: i32,
         icon_height: i32,
     ) -> Button {
-        let image =
-            try_load_image(path, theme, icon_width, icon_height).expect("failed to load icon");
+        let path = path.as_ref();
+        let image = match try_load_image(path, theme, icon_width, icon_height) {
+            Ok(image) => image,
+            Err(err) => {
+                // A missing icon should cost its own button, not the whole bar.
+                eprintln!("Failed to load icon {path:?}: {err:#}; showing its name instead");
+                return Button::new_text(path.to_string(), action);
+            }
+        };
         Button {
             action,
             image,
@@ -310,35 +322,33 @@ impl Button {
             changed: false,
         }
     }
-    fn load_battery_image(icon: &str, theme: Option<impl AsRef<str>>) -> Handle {
-        if let ButtonImage::Svg(svg) =
-            try_load_image(icon, theme, DEFAULT_ICON_SIZE, DEFAULT_ICON_SIZE).unwrap()
-        {
-            return svg;
+    fn load_battery_image(icon: &str, theme: Option<impl AsRef<str>>) -> Result<Handle> {
+        match try_load_image(icon, theme, DEFAULT_ICON_SIZE, DEFAULT_ICON_SIZE)? {
+            ButtonImage::Svg(svg) => Ok(svg),
+            _ => Err(anyhow!("battery icon {icon:?} must be an svg")),
         }
-        panic!("failed to load icon");
     }
     fn new_battery(
         action: Vec<Key>,
         battery: String,
         battery_mode: String,
         theme: Option<impl AsRef<str>>,
-    ) -> Button {
-        let bolt = Self::load_battery_image("bolt", theme.as_ref());
+    ) -> Result<Button> {
+        let bolt = Self::load_battery_image("bolt", theme.as_ref())?;
         let mut plain = Vec::new();
         let mut charging = Vec::new();
         for icon in [
             "battery_0_bar", "battery_1_bar", "battery_2_bar", "battery_3_bar",
             "battery_4_bar", "battery_5_bar", "battery_6_bar", "battery_full",
         ] {
-            plain.push(Self::load_battery_image(icon, theme.as_ref()));
+            plain.push(Self::load_battery_image(icon, theme.as_ref())?);
         }
         for icon in [
             "battery_charging_20", "battery_charging_30", "battery_charging_50",
             "battery_charging_60", "battery_charging_80",
             "battery_charging_90", "battery_charging_full",
         ] {
-            charging.push(Self::load_battery_image(icon, theme.as_ref()));
+            charging.push(Self::load_battery_image(icon, theme.as_ref())?);
         }
         let battery_mode = match battery_mode.as_str() {
             "icon" => BatteryIconMode::Icon,
@@ -346,7 +356,7 @@ impl Button {
             "both" => BatteryIconMode::Both,
             _ => panic!("invalid battery mode, accepted modes: icon, percentage, both"),
         };
-        Button {
+        Ok(Button {
             action,
             active: false,
             changed: false,
@@ -361,7 +371,7 @@ impl Button {
             ),
             icon_width: 0.0,
             icon_height: 0.0,
-        }
+        })
     }
 
     fn new_time(action: Vec<Key>, format: &str, locale_str: Option<&str>) -> Button {
@@ -1055,5 +1065,35 @@ fn real_main(drm: &mut DrmBackend) {
             }
         }
         backlight.update_backlight(&cfg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_icon_falls_back_to_text_instead_of_panicking() {
+        let button = Button::new_icon(
+            "tiny-dfr-test-icon-that-does-not-exist",
+            None::<&str>,
+            vec![Key::F1],
+            DEFAULT_ICON_SIZE,
+            DEFAULT_ICON_SIZE,
+        );
+        assert!(matches!(button.image, ButtonImage::Text(_)));
+        assert_eq!(button.action, vec![Key::F1]);
+    }
+
+    #[test]
+    fn missing_icon_in_a_theme_falls_back_to_text() {
+        let button = Button::new_icon(
+            "tiny-dfr-test-icon-that-does-not-exist",
+            Some("tiny-dfr-test-theme-that-does-not-exist"),
+            vec![],
+            DEFAULT_ICON_SIZE,
+            DEFAULT_ICON_SIZE,
+        );
+        assert!(matches!(button.image, ButtonImage::Text(_)));
     }
 }
